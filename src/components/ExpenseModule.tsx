@@ -59,6 +59,7 @@ export default function ExpenseModule({
   const [showSavedToast, setShowSavedToast] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const prevRecordRef = useRef<string>('');
+  const hasUserEditedRef = useRef<boolean>(false);
 
   // ตรวจสอบวันสิ้นเดือน (Last Day of Month) และวันที่ปัจจุบันในเดือน
   const lastDayOfMonth = useMemo(() => getLastDayOfMonth(currentDate), [currentDate]);
@@ -142,6 +143,7 @@ export default function ExpenseModule({
     });
 
     if (serializedRecord !== prevRecordRef.current) {
+      hasUserEditedRef.current = false;
       setGeneralExpenses(cleanedExpenses);
       setOutLabExpenses(record?.outLabItems || []);
       setHasOutLab(record?.hasOutLab !== false);
@@ -175,6 +177,7 @@ export default function ExpenseModule({
       type: fc.type || 'cash',
     }));
 
+    hasUserEditedRef.current = true;
     setGeneralExpenses(deduplicateExpenseItems([...generalExpenses, ...newFixItems]));
   };
 
@@ -190,8 +193,12 @@ export default function ExpenseModule({
       isInitialMount.current = false;
       return;
     }
+    if (!hasUserEditedRef.current) {
+      return;
+    }
 
     const timer = setTimeout(() => {
+      if (!hasUserEditedRef.current) return;
       const validGeneral = generalExpenses.filter(
         (item) => item.description.trim() !== '' || item.amount > 0
       );
@@ -224,6 +231,7 @@ export default function ExpenseModule({
           hasOutLab,
         };
         prevRecordRef.current = serializedLocal;
+        hasUserEditedRef.current = false;
         onSaveRecord(updatedRecord);
       }
     }, 1200);
@@ -253,6 +261,7 @@ export default function ExpenseModule({
 
   // ฟังก์ชันรายจ่ายทั่วไป
   const addGeneralExpense = () => {
+    hasUserEditedRef.current = true;
     const newItem: ExpenseItem = {
       id: `gen-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       description: '',
@@ -269,17 +278,20 @@ export default function ExpenseModule({
   };
 
   const handleGeneralChange = (index: number, field: keyof ExpenseItem, value: string | number) => {
+    hasUserEditedRef.current = true;
     const updated = [...generalExpenses];
     updated[index] = { ...updated[index], [field]: value };
     setGeneralExpenses(updated);
   };
 
   const removeGeneralExpense = (id: string) => {
+    hasUserEditedRef.current = true;
     setGeneralExpenses(generalExpenses.filter((item) => item.id !== id));
   };
 
   // ฟังก์ชันรายจ่ายส่งแล็บนอก
   const addOutLabExpense = () => {
+    hasUserEditedRef.current = true;
     if (!hasOutLab) {
       setHasOutLab(true);
     }
@@ -299,16 +311,19 @@ export default function ExpenseModule({
   };
 
   const handleOutLabChange = (index: number, field: keyof OutLabItem, value: string | number) => {
+    hasUserEditedRef.current = true;
     const updated = [...outLabExpenses];
     updated[index] = { ...updated[index], [field]: value };
     setOutLabExpenses(updated);
   };
 
   const removeOutLabExpense = (id: string) => {
+    hasUserEditedRef.current = true;
     setOutLabExpenses(outLabExpenses.filter((item) => item.id !== id));
   };
 
   const handleNoOutLab = () => {
+    hasUserEditedRef.current = true;
     setHasOutLab(!hasOutLab);
   };
 
@@ -350,6 +365,7 @@ export default function ExpenseModule({
       hasOutLab: hasOutLab,
     });
 
+    hasUserEditedRef.current = false;
     onSaveRecord(updatedRecord);
     setShowSavedToast(true);
     setTimeout(() => setShowSavedToast(false), 2500);
@@ -391,6 +407,7 @@ export default function ExpenseModule({
   };
 
   const selectTemplate = (index: number, template: LabTestTemplate) => {
+    hasUserEditedRef.current = true;
     const updated = [...outLabExpenses];
     updated[index] = {
       ...updated[index],

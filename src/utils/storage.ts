@@ -5,7 +5,13 @@
 
 import { DailyRecord, LabTestTemplate, Business, PeriodCashCheckRecord } from '../types';
 import { DEFAULT_LAB_TESTS, DEFAULT_BUSINESSES, isLastDayOfMonth } from '../constants';
-import { saveRecordToFirebase, saveLabTestsToFirebase, saveBusinessesToFirebase } from './firebase';
+import {
+  saveRecordToFirebase,
+  saveLabTestsToFirebase,
+  saveBusinessesToFirebase,
+  savePeriodCashCheckToFirebase,
+  saveReportPrefsToFirebase,
+} from './firebase';
 
 const RECORDS_KEY = 'bklabplus_records';
 const LAB_TESTS_KEY = 'bklabplus_labtests';
@@ -17,7 +23,6 @@ export function loadBusinesses(): Business[] {
   try {
     const data = localStorage.getItem(BUSINESSES_KEY);
     if (!data) {
-      localStorage.setItem(BUSINESSES_KEY, JSON.stringify(DEFAULT_BUSINESSES));
       return DEFAULT_BUSINESSES;
     }
     const parsed = JSON.parse(data);
@@ -35,6 +40,16 @@ export function loadBusinesses(): Business[] {
   } catch (error) {
     console.error('Error loading businesses', error);
     return DEFAULT_BUSINESSES;
+  }
+}
+
+export function cacheBusinessesLocally(businesses: Business[]) {
+  try {
+    if (Array.isArray(businesses) && businesses.length > 0) {
+      localStorage.setItem(BUSINESSES_KEY, JSON.stringify(businesses));
+    }
+  } catch (error) {
+    console.error('Error caching businesses locally', error);
   }
 }
 
@@ -64,18 +79,6 @@ export function saveActiveBusinessId(id: string) {
   } catch (error) {
     console.error('Error saving active business id', error);
   }
-}
-
-// ดึง Base URL อัตโนมัติให้เครื่องอื่นชี้มาที่ Cloud Run ได้พอร์ตตรงกันแม้เปิดจาก Vercel หรือสมาร์ทโฟน
-export function getApiUrl(endpoint: string): string {
-  const origin = window.location.origin;
-  const isCloudRunOrLocal = origin.includes('asia-east1.run.app') || origin.includes('localhost') || origin.includes('127.0.0.1');
-  if (isCloudRunOrLocal) {
-    return endpoint;
-  }
-  // URL หลักของเซิร์ฟเวอร์สำรองบน Cloud Run 
-  const backendBase = 'https://ais-pre-j4rvcnyqui2upprrutnqz5-749090705145.asia-east1.run.app';
-  return `${backendBase}${endpoint}`;
 }
 
 export function loadAllRecords(businessId?: string): Record<string, DailyRecord> {
@@ -124,6 +127,19 @@ export function saveAllRecords(records: Record<string, DailyRecord>, businessId?
   }
 }
 
+export function cacheRecordsByBusinessLocally(byBiz: Record<string, Record<string, DailyRecord>>) {
+  try {
+    Object.keys(byBiz).forEach((bizId) => {
+      const bizRecords = byBiz[bizId];
+      if (bizRecords && typeof bizRecords === 'object') {
+        localStorage.setItem(`${RECORDS_KEY}_${bizId}`, JSON.stringify(bizRecords));
+      }
+    });
+  } catch (error) {
+    console.error('Error caching records locally', error);
+  }
+}
+
 /**
  * ดึงข้อมูลเรคคอร์ดทั้งหมดแยกตามบริษัทในคราวเดียว เพื่อให้สลับไปมาได้ลื่นไหล ไม่ต้องรอ
  */
@@ -140,6 +156,18 @@ export function loadAllRecordsByBusiness(): Record<string, Record<string, DailyR
       byBiz['clinic-main'] = loadAllRecords('clinic-main');
     }
 
+    // สแกนคีย์บันทึกทั้งหมดใน LocalStorage เผื่อมีข้อมูลธุรกิจเพิ่มเติมหรือข้อมูลที่ซิงค์จากคลาวด์
+    const prefix = `${RECORDS_KEY}_`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const storageKey = localStorage.key(i);
+      if (storageKey && storageKey.startsWith(prefix)) {
+        const bId = storageKey.substring(prefix.length);
+        if (bId && !byBiz[bId]) {
+          byBiz[bId] = loadAllRecords(bId);
+        }
+      }
+    }
+
     return byBiz;
   } catch (error) {
     console.error('Error loading all records by business', error);
@@ -147,13 +175,37 @@ export function loadAllRecordsByBusiness(): Record<string, Record<string, DailyR
   }
 }
 
-export async function uploadRecordsToServer(records: Record<string, DailyRecord>) {
-  // ฟังก์ชันสแตนด์บาย REST: ย้ายไปใช้ Firestore เป็นฐานข้อมูลหลักคลาวด์ 100% แล้ว
+export function hasRecordData(rec?: DailyRecord | null): boolean {
+  if (!rec) return false;
+  return (
+    (rec.incomeItems?.length || 0) > 0 ||
+    (rec.expenseItems?.length || 0) > 0 ||
+    (rec.outLabItems?.length || 0) > 0 ||
+    Boolean(rec.cashCheck?.isSaved)
+  );
 }
 
-export async function syncRecordsWithServer(): Promise<Record<string, DailyRecord> | null> {
-  // บังคับคืนค่าว่างเพื่อเลี่ยงการดึงข้อมูลทับระบบคลาวด์จริงของ Firestore
-  return null;
+/**
+ * ตรวจสอบข้อมูลในเครื่องที่ยังไม่ได้ซิงค์ขึ้น Cloud Firestore และอัปโหลดเฉพาะรายการที่ยังไม่มีบนคลาวด์ (ไม่ทับข้อมูลเดิมบนคลาวด์เด็ดขาด)
+ */
+export function syncUnsyncedLocalRecordsToCloud(cloudByBiz: Record<string, Record<string, DailyRecord>>) {
+  try {
+    const localByBiz = loadAllRecordsByBusiness();
+    Object.keys(localByBiz).forEach((bizId) => {
+      const localBizRecs = localByBiz[bizId] || {};
+      const cloudBizRecs = cloudByBiz[bizId] || {};
+      Object.keys(localBizRecs).forEach((dateStr) => {
+        const localRec = localBizRecs[dateStr];
+        if (!hasRecordData(localRec)) return;
+        const cloudRec = cloudBizRecs[dateStr];
+        if (!cloudRec || !hasRecordData(cloudRec)) {
+          saveRecordToFirebase(dateStr, localRec, bizId);
+        }
+      });
+    });
+  } catch (error) {
+    console.error('Error backfilling local records to cloud', error);
+  }
 }
 
 export function deduplicateExpenseItems(items: any[]): any[] {
@@ -269,13 +321,22 @@ export function loadLabTests(): LabTestTemplate[] {
   try {
     const data = localStorage.getItem(LAB_TESTS_KEY);
     if (!data) {
-      localStorage.setItem(LAB_TESTS_KEY, JSON.stringify(DEFAULT_LAB_TESTS));
       return DEFAULT_LAB_TESTS;
     }
     return JSON.parse(data);
   } catch (error) {
     console.error('Error loading lab tests', error);
     return DEFAULT_LAB_TESTS;
+  }
+}
+
+export function cacheLabTestsLocally(tests: LabTestTemplate[]) {
+  try {
+    if (Array.isArray(tests)) {
+      localStorage.setItem(LAB_TESTS_KEY, JSON.stringify(tests));
+    }
+  } catch (error) {
+    console.error('Error caching lab tests locally', error);
   }
 }
 
@@ -289,15 +350,7 @@ export function saveLabTests(tests: LabTestTemplate[]) {
   }
 }
 
-export async function uploadLabTestsToServer(tests: LabTestTemplate[]) {
-  // ฟังก์ชันสแตนด์บาย REST: ย้ายไปใช้ Firestore เป็นฐานข้อมูลหลักคลาวด์ 100% แล้ว
-}
-
-export async function syncLabTestsWithServer(): Promise<LabTestTemplate[] | null> {
-  return null;
-}
-
-// ตรวจสอบและบันทึกการนับเงินสดประจำช่วงเวลา / ประจำเดือน
+// ตรวจสอบและบันทึกการนับเงินสดประจำช่วงเวลา / ประจำเดือน (ซิงค์คลาวด์ Firestore + แคชในเครื่อง)
 export function loadPeriodCashCheck(startDate: string, endDate: string, businessId?: string): PeriodCashCheckRecord | null {
   try {
     const bId = businessId || 'clinic-main';
@@ -306,6 +359,44 @@ export function loadPeriodCashCheck(startDate: string, endDate: string, business
     return data ? JSON.parse(data) : null;
   } catch (e) {
     return null;
+  }
+}
+
+export function cachePeriodCashChecksLocally(checks: Record<string, PeriodCashCheckRecord>) {
+  try {
+    Object.values(checks).forEach((rec) => {
+      if (!rec || !rec.businessId || !rec.startDate || !rec.endDate) return;
+      const key = `bklabplus_period_cash_${rec.businessId}_${rec.startDate}_${rec.endDate}`;
+      localStorage.setItem(key, JSON.stringify(rec));
+    });
+  } catch (e) {
+    console.error('Error caching period cash checks locally', e);
+  }
+}
+
+export function syncUnsyncedLocalPeriodCashChecksToCloud(cloudChecks: Record<string, PeriodCashCheckRecord>) {
+  try {
+    const prefix = 'bklabplus_period_cash_';
+    for (let i = 0; i < localStorage.length; i++) {
+      const storageKey = localStorage.key(i);
+      if (storageKey && storageKey.startsWith(prefix) && !storageKey.startsWith('bklabplus_period_cash_history_')) {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw) continue;
+        try {
+          const rec = JSON.parse(raw) as PeriodCashCheckRecord;
+          if (rec && rec.businessId && rec.startDate && rec.endDate) {
+            const cloudKey = `${rec.businessId}_${rec.startDate}_${rec.endDate}`;
+            if (!cloudChecks[cloudKey]) {
+              savePeriodCashCheckToFirebase(rec);
+            }
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+    }
+  } catch (e) {
+    console.error('Error syncing local period cash checks to cloud', e);
   }
 }
 
@@ -322,8 +413,33 @@ export function savePeriodCashCheck(record: PeriodCashCheckRecord) {
     history.unshift(record);
     if (history.length > 50) history = history.slice(0, 50);
     localStorage.setItem(historyKey, JSON.stringify(history));
+
+    // ซิงค์ขึ้น Firebase Cloud เพื่อไม่ให้หายเมื่อล้างแคชหรือเปลี่ยนเครื่อง
+    savePeriodCashCheckToFirebase(record);
   } catch (e) {
     console.error('Error saving period cash check', e);
+  }
+}
+
+// บันทึกการตั้งค่ารายงาน/หมายเหตุ/ลายเซ็น ลงทั้ง LocalStorage และ Firebase Firestore
+export function saveReportPref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+    saveReportPrefsToFirebase({ [key]: value });
+  } catch (e) {
+    console.error('Error saving report pref', e);
+  }
+}
+
+export function cacheReportPrefsLocally(values: Record<string, string>) {
+  try {
+    Object.entries(values).forEach(([k, v]) => {
+      if (k && typeof v === 'string') {
+        localStorage.setItem(k, v);
+      }
+    });
+  } catch (e) {
+    console.error('Error caching report prefs locally', e);
   }
 }
 

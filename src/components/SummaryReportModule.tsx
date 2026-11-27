@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { DailyRecord, Business } from '../types';
 import { formatNumber } from '../constants';
-import { loadBusinesses, loadAllRecords, loadAllRecordsByBusiness } from '../utils/storage';
+import { loadBusinesses, loadAllRecords, loadAllRecordsByBusiness, cacheBusinessesLocally, cacheRecordsByBusinessLocally, saveReportPref } from '../utils/storage';
 import { subscribeToRecords, subscribeToBusinesses } from '../utils/firebase';
 import * as XLSX from 'xlsx';
 import {
@@ -56,6 +56,7 @@ interface SummaryReportProps {
   currentDate: string;
   activeBusinessId?: string;
   businesses?: Business[];
+  reportPrefsVersion?: number;
 }
 
 interface DetailedIncomeItem {
@@ -117,11 +118,27 @@ export default function SummaryReportModule({
   currentDate,
   activeBusinessId,
   businesses: propBusinesses,
+  reportPrefsVersion,
 }: SummaryReportProps) {
   const THAI_MONTH_NAMES = [
     'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
     'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
   ];
+  const THAI_MONTH_SHORT = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+  ];
+
+  const buildMonthTitleFromDate = (dateStr: string) => {
+    const parts = (dateStr || '').split('-');
+    if (parts.length >= 2) {
+      const mIdx = parseInt(parts[1], 10) - 1;
+      const beYear = parseInt(parts[0], 10) + 543;
+      const thMonth = THAI_MONTH_NAMES[mIdx] || '';
+      if (thMonth) return `ประจำเดือน ${thMonth} ${beYear}`;
+    }
+    return 'ประจำเดือน';
+  };
 
   // วันที่เริ่มต้น-สิ้นสุด สำหรับภาพรวม โดยจดจำค่าที่เคยเลือกไว้ ไม่กลับไปค้าง 7 วันก่อน
   const [startDate, setStartDate] = useState<string>(() => {
@@ -145,12 +162,19 @@ export default function SummaryReportModule({
     return `${year}-${month}-${day}`;
   });
 
+  const hasManualDateSelectionRef = useRef<boolean>(
+    Boolean(localStorage.getItem('bklabplus_summary_start_date'))
+  );
+  const didAutoSelectMonthRef = useRef<boolean>(false);
+
   const handleStartDateChange = (val: string) => {
+    hasManualDateSelectionRef.current = true;
     setStartDate(val);
     if (val) localStorage.setItem('bklabplus_summary_start_date', val);
   };
 
   const handleEndDateChange = (val: string) => {
+    hasManualDateSelectionRef.current = true;
     setEndDate(val);
     if (val) localStorage.setItem('bklabplus_summary_end_date', val);
   };
@@ -161,12 +185,12 @@ export default function SummaryReportModule({
   const [customReportTitle, setCustomReportTitle] = useState<string>(() => {
     const saved = localStorage.getItem(`bklabplus_summary_custom_title${bizSuffix}`);
     if (saved !== null) return saved;
-    return 'ประจำเดือน กันยายน 2569';
+    return buildMonthTitleFromDate(startDate);
   });
 
   const handleCustomTitleChange = (val: string) => {
     setCustomReportTitle(val);
-    localStorage.setItem(`bklabplus_summary_custom_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_summary_custom_title${bizSuffix}`, val);
   };
 
   // แนะนำชื่อเดือนตาม startDate อัตโนมัติ
@@ -224,6 +248,7 @@ export default function SummaryReportModule({
     }
 
     if (start && end) {
+      hasManualDateSelectionRef.current = true;
       setStartDate(start);
       setEndDate(end);
       localStorage.setItem('bklabplus_summary_start_date', start);
@@ -236,7 +261,7 @@ export default function SummaryReportModule({
       if (thMonth) {
         const title = `ประจำเดือน ${thMonth} ${beYear}`;
         setCustomReportTitle(title);
-        localStorage.setItem('bklabplus_summary_custom_title', title);
+        saveReportPref(`bklabplus_summary_custom_title${bizSuffix}`, title);
       }
     }
   };
@@ -264,17 +289,17 @@ export default function SummaryReportModule({
 
   const handleToggleFinancialSummary = (val: boolean) => {
     setShowFinancialSummary(val);
-    localStorage.setItem(`bklabplus_summary_show_financial${bizSuffix}`, String(val));
+    saveReportPref(`bklabplus_summary_show_financial${bizSuffix}`, String(val));
   };
 
   const handleToggleNotesSection = (val: boolean) => {
     setShowNotesSection(val);
-    localStorage.setItem(`bklabplus_summary_show_notes${bizSuffix}`, String(val));
+    saveReportPref(`bklabplus_summary_show_notes${bizSuffix}`, String(val));
   };
 
   const handleReportNoteChange = (val: string) => {
     setReportNote(val);
-    localStorage.setItem(`bklabplus_summary_report_note${bizSuffix}`, val);
+    saveReportPref(`bklabplus_summary_report_note${bizSuffix}`, val);
   };
 
   // ข้อความใต้ลายเซ็นสำหรับรายงานสรุป / รายเดือน (ช่องที่ 1: คนทำ / ผู้ตรวจสอบรายเดือนสรุป)
@@ -310,10 +335,11 @@ export default function SummaryReportModule({
     return saved !== null ? saved === 'true' : true;
   });
 
-  // ซิงค์ข้อความลายเซ็นและชื่อเมื่อเปลี่ยนธุรกิจ
+  // ซิงค์ข้อความลายเซ็นและชื่อเมื่อเปลี่ยนธุรกิจ หรือเมื่อคลาวด์อัปเดต
   useEffect(() => {
     const sfx = activeBusinessId && activeBusinessId !== 'all' ? `_${activeBusinessId}` : '';
-    setCustomReportTitle(localStorage.getItem(`bklabplus_summary_custom_title${sfx}`) || 'ประจำเดือน กันยายน 2569');
+    const savedTitle = localStorage.getItem(`bklabplus_summary_custom_title${sfx}`);
+    setCustomReportTitle(savedTitle !== null ? savedTitle : buildMonthTitleFromDate(startDate));
     setShowFinancialSummary(localStorage.getItem(`bklabplus_summary_show_financial${sfx}`) !== 'false');
     setShowNotesSection(localStorage.getItem(`bklabplus_summary_show_notes${sfx}`) !== 'false');
     setReportNote(localStorage.getItem(`bklabplus_summary_report_note${sfx}`) || '');
@@ -325,54 +351,55 @@ export default function SummaryReportModule({
     setSignatureOwnerSubtitle(localStorage.getItem(`bklabplus_sig_summary_owner_sub${sfx}`) || 'ผู้อำนวยการคลินิก');
     setSignatureOwnerName(localStorage.getItem(`bklabplus_sig_summary_owner_name${sfx}`) || '');
     setSignatureOwnerDate(localStorage.getItem(`bklabplus_sig_summary_owner_date${sfx}`) || '');
+    setShowSignatureSection(localStorage.getItem(`bklabplus_sig_summary_show${sfx}`) !== 'false');
     if (activeBusinessId) {
       setSelectedBiz(activeBusinessId);
     }
-  }, [activeBusinessId]);
+  }, [activeBusinessId, reportPrefsVersion]);
 
   const handleSignatureTitleChange = (val: string) => {
     setSignatureTitle(val);
-    localStorage.setItem(`bklabplus_sig_summary_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_title${bizSuffix}`, val);
   };
 
   const handleSignatureSubtitleChange = (val: string) => {
     setSignatureSubtitle(val);
-    localStorage.setItem(`bklabplus_sig_summary_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_sub${bizSuffix}`, val);
   };
 
   const handleSignatureSignerNameChange = (val: string) => {
     setSignatureSignerName(val);
-    localStorage.setItem(`bklabplus_sig_summary_name${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_name${bizSuffix}`, val);
   };
 
   const handleSignatureDateChange = (val: string) => {
     setSignatureDate(val);
-    localStorage.setItem(`bklabplus_sig_summary_date${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_date${bizSuffix}`, val);
   };
 
   const handleSignatureOwnerTitleChange = (val: string) => {
     setSignatureOwnerTitle(val);
-    localStorage.setItem(`bklabplus_sig_summary_owner_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_owner_title${bizSuffix}`, val);
   };
 
   const handleSignatureOwnerSubtitleChange = (val: string) => {
     setSignatureOwnerSubtitle(val);
-    localStorage.setItem(`bklabplus_sig_summary_owner_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_owner_sub${bizSuffix}`, val);
   };
 
   const handleSignatureOwnerNameChange = (val: string) => {
     setSignatureOwnerName(val);
-    localStorage.setItem(`bklabplus_sig_summary_owner_name${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_owner_name${bizSuffix}`, val);
   };
 
   const handleSignatureOwnerDateChange = (val: string) => {
     setSignatureOwnerDate(val);
-    localStorage.setItem(`bklabplus_sig_summary_owner_date${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_summary_owner_date${bizSuffix}`, val);
   };
 
   const handleToggleSignatureSection = (val: boolean) => {
     setShowSignatureSection(val);
-    localStorage.setItem(`bklabplus_sig_summary_show${bizSuffix}`, String(val));
+    saveReportPref(`bklabplus_sig_summary_show${bizSuffix}`, String(val));
   };
 
   // สลับโหมดมุมมอง: รายการทั้งหมด (Itemized) หรือ จัดกลุ่มตามชื่อรายการ (Grouped)
@@ -408,6 +435,7 @@ export default function SummaryReportModule({
         Object.keys(byBiz).forEach((bId) => {
           merged[bId] = { ...(merged[bId] || {}), ...(byBiz[bId] || {}) };
         });
+        cacheRecordsByBusinessLocally(merged);
         return merged;
       });
       setFlatRecords(flat);
@@ -415,7 +443,16 @@ export default function SummaryReportModule({
 
     const unsubscribeBusinesses = subscribeToBusinesses((updatedList) => {
       if (updatedList && updatedList.length > 0) {
+        cacheBusinessesLocally(updatedList);
         setBusinesses(updatedList);
+        setSelectedBiz((prev) => {
+          if (prev === 'all' || prev === 'clinic-main' || updatedList.some((b) => b.id === prev)) {
+            return prev;
+          }
+          return activeBusinessId && updatedList.some((b) => b.id === activeBusinessId)
+            ? activeBusinessId
+            : updatedList[0].id;
+        });
       }
     });
 
@@ -423,7 +460,13 @@ export default function SummaryReportModule({
       unsubscribeRecords();
       unsubscribeBusinesses();
     };
-  }, []);
+  }, [activeBusinessId]);
+
+  const legacyClinicMainCount = useMemo(() => {
+    if (businesses.some((b) => b.id === 'clinic-main')) return 0;
+    const recs = recordsByBusiness['clinic-main'] || {};
+    return Object.keys(recs).length;
+  }, [businesses, recordsByBusiness]);
 
   // คำนวณ records ตามบริษัทที่เลือกกรอง
   const records = useMemo(() => {
@@ -479,12 +522,89 @@ export default function SummaryReportModule({
     return aggregated;
   }, [selectedBiz, recordsByBusiness]);
 
+  // สรุปรายเดือนที่มีข้อมูลบันทึกจริงในสมุดบัญชีที่เลือก เพื่อกดสลับดูย้อนหลังได้ในคลิกเดียว
+  const availableMonths = useMemo(() => {
+    const monthCounts: Record<string, number> = {};
+    Object.keys(records).forEach((dateStr) => {
+      const rec = records[dateStr];
+      if (!rec) return;
+      const hasData =
+        (rec.incomeItems?.length || 0) > 0 ||
+        (rec.expenseItems?.length || 0) > 0 ||
+        (rec.outLabItems?.length || 0) > 0 ||
+        Boolean(rec.cashCheck?.isSaved);
+      if (!hasData || dateStr.length < 7) return;
+      const ym = dateStr.substring(0, 7);
+      monthCounts[ym] = (monthCounts[ym] || 0) + 1;
+    });
+
+    return Object.keys(monthCounts)
+      .sort((a, b) => b.localeCompare(a))
+      .map((ym) => {
+        const [yStr, mStr] = ym.split('-');
+        const yearNum = parseInt(yStr, 10);
+        const monthIdx = parseInt(mStr, 10) - 1;
+        const beYear = yearNum + 543;
+        const lastDay = new Date(yearNum, monthIdx + 1, 0).getDate();
+        return {
+          ym,
+          label: `${THAI_MONTH_SHORT[monthIdx] || mStr} ${beYear}`,
+          fullTitle: `ประจำเดือน ${THAI_MONTH_NAMES[monthIdx] || mStr} ${beYear}`,
+          start: `${ym}-01`,
+          end: `${ym}-${String(lastDay).padStart(2, '0')}`,
+          count: monthCounts[ym],
+        };
+      });
+  }, [records]);
+
+  const handleSelectMonthChip = (m: { start: string; end: string; fullTitle: string }) => {
+    hasManualDateSelectionRef.current = true;
+    setStartDate(m.start);
+    setEndDate(m.end);
+    localStorage.setItem('bklabplus_summary_start_date', m.start);
+    localStorage.setItem('bklabplus_summary_end_date', m.end);
+    setCustomReportTitle(m.fullTitle);
+    saveReportPref(`bklabplus_summary_custom_title${bizSuffix}`, m.fullTitle);
+  };
+
+  // หากเพิ่งเปิดเครื่องใหม่/ล้างแคช และเดือนปัจจุบันยังไม่มีข้อมูล ให้เปิดเดือนล่าสุดที่มีข้อมูลอัตโนมัติ
+  useEffect(() => {
+    if (didAutoSelectMonthRef.current || hasManualDateSelectionRef.current) return;
+    if (availableMonths.length === 0) return;
+
+    const currentHasAnyRecord = Object.keys(records).some((d) => {
+      if (d < startDate || d > endDate) return false;
+      const rec = records[d];
+      return Boolean(
+        rec &&
+          ((rec.incomeItems?.length || 0) > 0 ||
+            (rec.expenseItems?.length || 0) > 0 ||
+            (rec.outLabItems?.length || 0) > 0 ||
+            rec.cashCheck?.isSaved)
+      );
+    });
+
+    didAutoSelectMonthRef.current = true;
+    if (!currentHasAnyRecord) {
+      const latest = availableMonths[0];
+      setStartDate(latest.start);
+      setEndDate(latest.end);
+      localStorage.setItem('bklabplus_summary_start_date', latest.start);
+      localStorage.setItem('bklabplus_summary_end_date', latest.end);
+      if (localStorage.getItem(`bklabplus_summary_custom_title${bizSuffix}`) === null) {
+        setCustomReportTitle(latest.fullTitle);
+      }
+    }
+  }, [availableMonths, records, startDate, endDate, bizSuffix]);
+
   const activeBizObj = businesses.find((b) => b.id === selectedBiz);
   // ชื่อแล็บ/ธุรกิจสำหรับแสดงในหัวกระดาษเอกสารและรายงาน
   const activeBizTitle =
     selectedBiz === 'all'
       ? 'รวมทุกบริษัท / ธุรกิจ (Consolidated Ledger)'
-      : activeBizObj?.name || 'คลินิกและแล็บ';
+      : selectedBiz === 'clinic-main' && !activeBizObj
+        ? 'ข้อมูลเดิมก่อนแยกธุรกิจ'
+        : activeBizObj?.name || 'คลินิกและแล็บ';
 
   // หาลิสต์วันที่ตามระยะห่าง (Range)
   const getDateRangeList = (startStr: string, endStr: string) => {
@@ -908,6 +1028,11 @@ export default function SummaryReportModule({
                     {b.name} ({b.code || 'BIZ'})
                   </option>
                 ))}
+                {legacyClinicMainCount > 0 && (
+                  <option value="clinic-main">
+                    📁 ข้อมูลเดิมก่อนแยกธุรกิจ ({legacyClinicMainCount} วัน)
+                  </option>
+                )}
               </select>
             </div>
 
@@ -937,9 +1062,9 @@ export default function SummaryReportModule({
                   type="button"
                   onClick={() => handleSetDatePreset('last_month')}
                   className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold border border-blue-200 transition-colors cursor-pointer"
-                  title="เลือกเดือนที่แล้ว เช่น 01/09/2026 - 30/09/2026"
+                  title="เลือกเดือนที่แล้ว"
                 >
-                  📅 เดือนที่แล้ว (ก.ย.)
+                  📅 เดือนที่แล้ว ({THAI_MONTH_SHORT[(new Date().getMonth() + 11) % 12]})
                 </button>
                 <button
                   type="button"
@@ -989,6 +1114,43 @@ export default function SummaryReportModule({
             </button>
           </div>
         </div>
+
+        {/* แถบเดือนที่มีข้อมูลบันทึกจริง เพื่อให้กดดูเดือนก่อนๆ ได้ทันทีใน 1 คลิก */}
+        {availableMonths.length > 0 && (
+          <div className="pt-2.5 border-t border-gray-100 flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-slate-600 flex items-center gap-1.5">
+              <Clock size={14} className="text-blue-600" />
+              <span>เดือนที่มีข้อมูลบันทึกไว้:</span>
+            </span>
+            {availableMonths.map((m) => {
+              const isSelectedMonth = startDate === m.start && endDate === m.end;
+              return (
+                <button
+                  key={m.ym}
+                  type="button"
+                  onClick={() => handleSelectMonthChip(m)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    isSelectedMonth
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                      : 'bg-blue-50/70 hover:bg-blue-100 text-blue-800 border-blue-200'
+                  }`}
+                >
+                  <span>{m.label}</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                    isSelectedMonth ? 'bg-blue-500 text-white' : 'bg-white text-blue-700'
+                  }`}>
+                    {m.count} วัน
+                  </span>
+                </button>
+              );
+            })}
+            {allIncomeItems.length === 0 && allExpenseItems.length === 0 && allOutLabItems.length === 0 && (
+              <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                ช่วงวันที่ที่เลือกยังไม่มีข้อมูล — กดเลือกเดือนด้านซ้ายเพื่อเปิดดูข้อมูลย้อนหลังได้ทันที
+              </span>
+            )}
+          </div>
+        )}
 
         {/* แถบตัวเลือกเปิด/ปิดการแสดงผลตาราง (Checkboxes for table display) */}
         <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs">

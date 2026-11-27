@@ -1,8 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import { 
-  getFirestore, 
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc, 
   setDoc, 
+  getDocFromServer,
   onSnapshot, 
   collection
 } from 'firebase/firestore';
@@ -11,10 +15,9 @@ import {
   GoogleAuthProvider, 
   signInWithPopup, 
   signOut, 
-  onAuthStateChanged,
   User 
 } from 'firebase/auth';
-import { DailyRecord, LabTestTemplate, Business } from '../types';
+import { DailyRecord, LabTestTemplate, Business, PeriodCashCheckRecord } from '../types';
 import appletConfig from '../../firebase-applet-config.json';
 
 // ตรวจสอบว่ามีการใส่คีย์ตั้งค่า Firebase ส่วนตัวใน Environment Variables หรือไม่
@@ -38,7 +41,23 @@ const databaseId = customApiKey
   ? (metaEnv.VITE_FIREBASE_DATABASE_ID || undefined)
   : (appletConfig as any).firestoreDatabaseId;
 
-export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+function initFirestoreDb() {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = initFirestoreDb();
 
 // Log ข้อมูลการเชื่อมต่อเพื่อช่วยในการตรวจสอบ
 console.log(`[Firebase Connection] Initialized using ${customApiKey ? 'Custom Personal Firebase Project' : 'AI Studio Managed Sandbox'} (Project ID: ${firebaseConfig.projectId || 'N/A'})`);
@@ -46,6 +65,65 @@ console.log(`[Firebase Connection] Initialized using ${customApiKey ? 'Custom Pe
 
 // Initialize Firebase Authentication
 export const auth = getAuth(app);
+
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+testConnection();
 
 // Google Auth Provider
 const googleProvider = new GoogleAuthProvider();
@@ -81,11 +159,10 @@ export async function logoutUser(): Promise<void> {
  * แยกสมุดบันทึกตามธุรกิจ/บริษัท (Doc ID: `${businessId}_${date}`)
  */
 export async function saveRecordToFirebase(date: string, record: DailyRecord, businessId?: string) {
+  const targetBusinessId = businessId || record.businessId || 'clinic-main';
+  const docId = `${targetBusinessId}_${date}`;
+  const path = `records/${docId}`;
   try {
-    const targetBusinessId = businessId || record.businessId || 'clinic-main';
-    const docId = `${targetBusinessId}_${date}`;
-    console.log(`[Firestore Write] Attempting to write record for business: ${targetBusinessId}, date: ${date}, docId: ${docId}`, record);
-    
     const docRef = doc(db, 'records', docId);
     await setDoc(docRef, {
       ...record,
@@ -93,8 +170,10 @@ export async function saveRecordToFirebase(date: string, record: DailyRecord, bu
       date,
       updatedAt: new Date().toISOString()
     });
-    console.log(`[Firestore Write] SUCCESS: Record for date ${date} (Business: ${targetBusinessId}) written to 'records' collection successfully.`);
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
     console.error(`[Firestore Write] ERROR: Failed to write record for date ${date}:`, err);
   }
 }
@@ -103,12 +182,14 @@ export async function saveRecordToFirebase(date: string, record: DailyRecord, bu
  * เซฟตั้งค่าชุดตรวจแล็บ (templates) ไปยัง Firebase Firestore ในแบบเรียลไทม์
  */
 export async function saveLabTestsToFirebase(tests: LabTestTemplate[]) {
+  const path = 'settings/labtests';
   try {
-    console.log('[Firestore Write] Attempting to write lab tests settings', tests);
     const docRef = doc(db, 'settings', 'labtests');
     await setDoc(docRef, { tests });
-    console.log('[Firestore Write] SUCCESS: Lab tests settings written to "settings/labtests" successfully.');
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
     console.error('[Firestore Write] ERROR: Failed to write lab tests settings:', err);
   }
 }
@@ -117,15 +198,17 @@ export async function saveLabTestsToFirebase(tests: LabTestTemplate[]) {
  * เซฟรายชื่อบริษัท / ธุรกิจ ไปยัง Firebase Firestore ในแบบเรียลไทม์
  */
 export async function saveBusinessesToFirebase(businesses: Business[]) {
+  const path = 'settings/businesses';
   try {
-    console.log('[Firestore Write] Attempting to write businesses settings', businesses);
     const docRef = doc(db, 'settings', 'businesses');
     await setDoc(docRef, { 
       list: businesses,
       updatedAt: new Date().toISOString()
     });
-    console.log('[Firestore Write] SUCCESS: Businesses list written to "settings/businesses" successfully.');
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
     console.error('[Firestore Write] ERROR: Failed to write businesses settings:', err);
   }
 }
@@ -138,7 +221,8 @@ export function subscribeToRecords(
   onUpdate: (
     recordsByBusiness: Record<string, Record<string, DailyRecord>>,
     flatRecords: Record<string, DailyRecord>
-  ) => void
+  ) => void,
+  onError?: (err: unknown) => void
 ) {
   const colRef = collection(db, 'records');
   return onSnapshot(colRef, (snapshot) => {
@@ -181,15 +265,27 @@ export function subscribeToRecords(
     });
 
     onUpdate(recordsByBusiness, flatRecords);
-  }, (err) => {
+  }, (err: any) => {
     console.warn('Firestore records subscription offline or warning:', err);
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'records');
+      } catch (e) {
+        onError?.(e);
+      }
+      return;
+    }
+    onError?.(err);
   });
 }
 
 /**
  * ซิงค์แบบเรียลไทม์: สมัครรับข้อมูลกำหนดค่าชุดตรวจจาก Firestore settings
  */
-export function subscribeToLabTests(onUpdate: (tests: LabTestTemplate[]) => void) {
+export function subscribeToLabTests(
+  onUpdate: (tests: LabTestTemplate[]) => void,
+  onError?: (err: unknown) => void
+) {
   const docRef = doc(db, 'settings', 'labtests');
   return onSnapshot(docRef, (snapshot) => {
     if (snapshot.exists()) {
@@ -198,16 +294,30 @@ export function subscribeToLabTests(onUpdate: (tests: LabTestTemplate[]) => void
         onUpdate(data.tests);
       }
     }
-  }, (err) => {
+  }, (err: any) => {
     console.warn('Firestore settings subscription offline or warning:', err);
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      try {
+        handleFirestoreError(err, OperationType.GET, 'settings/labtests');
+      } catch (e) {
+        onError?.(e);
+      }
+      return;
+    }
+    onError?.(err);
   });
 }
 
 /**
  * ซิงค์แบบเรียลไทม์: สมัครรับข้อมูลรายชื่อบริษัท/ธุรกิจจาก Firestore settings
  */
-export function subscribeToBusinesses(onUpdate: (businesses: Business[]) => void) {
+export function subscribeToBusinesses(
+  onUpdate: (businesses: Business[]) => void,
+  onError?: (err: unknown) => void,
+  onInitialSettled?: () => void
+) {
   const docRef = doc(db, 'settings', 'businesses');
+  let settled = false;
   return onSnapshot(docRef, (snapshot) => {
     if (snapshot.exists()) {
       const data = snapshot.data();
@@ -215,7 +325,131 @@ export function subscribeToBusinesses(onUpdate: (businesses: Business[]) => void
         onUpdate(data.list);
       }
     }
-  }, (err) => {
+    if (!settled) {
+      settled = true;
+      onInitialSettled?.();
+    }
+  }, (err: any) => {
     console.warn('Firestore businesses subscription offline or warning:', err);
+    if (!settled) {
+      settled = true;
+      onInitialSettled?.();
+    }
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      try {
+        handleFirestoreError(err, OperationType.GET, 'settings/businesses');
+      } catch (e) {
+        onError?.(e);
+      }
+      return;
+    }
+    onError?.(err);
+  });
+}
+
+/**
+ * บันทึกผลการตรวจนับเงินสดประจำช่วงเวลา / ประจำเดือน ลง Firebase Firestore
+ */
+export async function savePeriodCashCheckToFirebase(record: PeriodCashCheckRecord) {
+  const path = 'settings/periodCashChecks';
+  const key = `${record.businessId}_${record.startDate}_${record.endDate}`;
+  try {
+    const docRef = doc(db, 'settings', 'periodCashChecks');
+    await setDoc(
+      docRef,
+      {
+        checks: {
+          [key]: record,
+        },
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    console.error('[Firestore Write] ERROR: Failed to write period cash check:', err);
+  }
+}
+
+/**
+ * ซิงค์แบบเรียลไทม์: รับข้อมูลการตรวจนับเงินสดประจำช่วงเวลาจาก Firestore
+ */
+export function subscribeToPeriodCashChecks(
+  onUpdate: (checks: Record<string, PeriodCashCheckRecord>) => void,
+  onError?: (err: unknown) => void
+) {
+  const docRef = doc(db, 'settings', 'periodCashChecks');
+  return onSnapshot(docRef, (snapshot) => {
+    if (snapshot.exists()) {
+      const data = snapshot.data();
+      if (data && data.checks && typeof data.checks === 'object') {
+        onUpdate(data.checks as Record<string, PeriodCashCheckRecord>);
+      }
+    }
+  }, (err: any) => {
+    console.warn('Firestore periodCashChecks subscription offline or warning:', err);
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      try {
+        handleFirestoreError(err, OperationType.GET, 'settings/periodCashChecks');
+      } catch (e) {
+        onError?.(e);
+      }
+      return;
+    }
+    onError?.(err);
+  });
+}
+
+/**
+ * บันทึกข้อความหมายเหตุ, ลายเซ็น, หัวข้อรายงาน ลง Firebase Firestore
+ */
+export async function saveReportPrefsToFirebase(prefs: Record<string, string>) {
+  const path = 'settings/reportPrefs';
+  try {
+    const docRef = doc(db, 'settings', 'reportPrefs');
+    await setDoc(
+      docRef,
+      {
+        values: prefs,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+    console.error('[Firestore Write] ERROR: Failed to write report prefs:', err);
+  }
+}
+
+/**
+ * ซิงค์แบบเรียลไทม์: รับข้อความหมายเหตุ, ลายเซ็น, หัวข้อรายงานจาก Firestore
+ */
+export function subscribeToReportPrefs(
+  onUpdate: (values: Record<string, string>) => void,
+  onError?: (err: unknown) => void
+) {
+  const docRef = doc(db, 'settings', 'reportPrefs');
+  return onSnapshot(docRef, (snapshot) => {
+    if (snapshot.exists()) {
+      const data = snapshot.data();
+      if (data && data.values && typeof data.values === 'object') {
+        onUpdate(data.values as Record<string, string>);
+      }
+    }
+  }, (err: any) => {
+    console.warn('Firestore reportPrefs subscription offline or warning:', err);
+    if (err?.code === 'permission-denied' || String(err?.message).includes('Missing or insufficient permissions')) {
+      try {
+        handleFirestoreError(err, OperationType.GET, 'settings/reportPrefs');
+      } catch (e) {
+        onError?.(e);
+      }
+      return;
+    }
+    onError?.(err);
   });
 }

@@ -74,12 +74,14 @@ export default function IncomeModule({
   };
 
   const prevRecordRef = useRef<string>('');
+  const hasUserEditedRef = useRef<boolean>(false);
 
   // โหลดรายการจาก record เมื่อมีการเปลี่ยนวันที่ หรือเมื่อบันทึกจากที่อื่นโดยไม่มีการแก้ไขค้างอยู่
   useEffect(() => {
     const serializedRecord = JSON.stringify(record?.incomeItems || []);
 
     if (serializedRecord !== prevRecordRef.current) {
+      hasUserEditedRef.current = false;
       const cash = record?.incomeItems ? record.incomeItems.filter((item) => item.type === 'cash') : [];
       const transfer = record?.incomeItems ? record.incomeItems.filter((item) => item.type === 'transfer') : [];
       setCashItems(cash);
@@ -100,8 +102,12 @@ export default function IncomeModule({
       isInitialMount.current = false;
       return;
     }
+    if (!hasUserEditedRef.current) {
+      return;
+    }
 
     const timer = setTimeout(() => {
+      if (!hasUserEditedRef.current) return;
       const isItemValid = (item: IncomeItem) =>
         item.amount > 0 || (item.description.trim() !== '' && item.description.trim() !== currentPrefix);
 
@@ -118,6 +124,7 @@ export default function IncomeModule({
           incomeItems: [...validCash, ...validTransfer],
         };
         prevRecordRef.current = serializedLocal;
+        hasUserEditedRef.current = false;
         onSaveRecord(updatedRecord);
       }
     }, 1200);
@@ -127,6 +134,7 @@ export default function IncomeModule({
 
   // เพิ่มรายการเงินสดพร้อมใส่เลขนำหน้าอัตโนมัติ
   const addCashItem = () => {
+    hasUserEditedRef.current = true;
     const prefix = autoPrefixEnabled ? currentPrefix : '';
     const newItem: IncomeItem = {
       id: `cash-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -150,6 +158,7 @@ export default function IncomeModule({
 
   // เพิ่มรายการเงินโอนพร้อมใส่เลขนำหน้าอัตโนมัติ
   const addTransferItem = () => {
+    hasUserEditedRef.current = true;
     const prefix = autoPrefixEnabled ? currentPrefix : '';
     const newItem: IncomeItem = {
       id: `transfer-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -171,6 +180,7 @@ export default function IncomeModule({
   };
 
   const handleCashChange = (index: number, field: keyof IncomeItem, value: string | number) => {
+    hasUserEditedRef.current = true;
     const updated = [...cashItems];
     updated[index] = {
       ...updated[index],
@@ -180,6 +190,7 @@ export default function IncomeModule({
   };
 
   const handleTransferChange = (index: number, field: keyof IncomeItem, value: string | number) => {
+    hasUserEditedRef.current = true;
     const updated = [...transferItems];
     updated[index] = {
       ...updated[index],
@@ -189,10 +200,12 @@ export default function IncomeModule({
   };
 
   const removeCashItem = (id: string) => {
+    hasUserEditedRef.current = true;
     setCashItems(cashItems.filter((item) => item.id !== id));
   };
 
   const removeTransferItem = (id: string) => {
+    hasUserEditedRef.current = true;
     setTransferItems(transferItems.filter((item) => item.id !== id));
   };
 
@@ -216,6 +229,7 @@ export default function IncomeModule({
     };
 
     prevRecordRef.current = JSON.stringify([...validCash, ...validTransfer]);
+    hasUserEditedRef.current = false;
     onSaveRecord(updatedRecord);
     setShowSavedToast(true);
     setTimeout(() => setShowSavedToast(false), 2500);

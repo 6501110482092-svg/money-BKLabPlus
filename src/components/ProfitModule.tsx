@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { DailyRecord, PeriodCashCheckRecord } from '../types';
 import { formatNumber, getTodayDateString, getLastDayOfMonth, getBusinessColorClasses } from '../constants';
-import { loadPeriodCashCheck, savePeriodCashCheck, loadAllRecords } from '../utils/storage';
+import { loadPeriodCashCheck, savePeriodCashCheck, loadAllRecords, saveReportPref } from '../utils/storage';
 import {
   Save,
   Calendar,
@@ -40,6 +40,8 @@ interface ProfitModuleProps {
   businessCode?: string;
   businessLogoUrl?: string;
   allBusinessRecords?: Record<string, DailyRecord>;
+  periodCashVersion?: number;
+  reportPrefsVersion?: number;
 }
 
 // ฟังก์ชันคำนวณวันเริ่มต้นของเดือน YYYY-MM-01
@@ -98,6 +100,8 @@ export default function ProfitModule({
   businessCode = 'CLN',
   businessLogoUrl,
   allBusinessRecords,
+  periodCashVersion,
+  reportPrefsVersion,
 }: ProfitModuleProps) {
   // โหมดการดู: 'day' = รายวัน (1 วัน), 'range' = เป็นช่วงวันที่ / รายเดือน
   const [viewMode, setViewMode] = useState<'day' | 'range'>(() => {
@@ -129,7 +133,7 @@ export default function ProfitModule({
 
   const handleToggleBreakdownTable = (val: boolean) => {
     setShowDailyBreakdownTable(val);
-    localStorage.setItem('bklabplus_profit_show_breakdown_table', String(val));
+    saveReportPref('bklabplus_profit_show_breakdown_table', String(val));
   };
 
   const bizSuffix = activeBusinessId ? `_${activeBusinessId}` : '';
@@ -144,11 +148,11 @@ export default function ProfitModule({
 
   const handleProfitDaySigTitleChange = (val: string) => {
     setProfitDaySigTitle(val);
-    localStorage.setItem(`bklabplus_sig_profit_day_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_day_title${bizSuffix}`, val);
   };
   const handleProfitDaySigSubChange = (val: string) => {
     setProfitDaySigSub(val);
-    localStorage.setItem(`bklabplus_sig_profit_day_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_day_sub${bizSuffix}`, val);
   };
 
   // ข้อความใต้ลายเซ็นสำหรับโหมดช่วงเวลา/รายเดือนสรุป (แยกตามธุรกิจ)
@@ -161,11 +165,11 @@ export default function ProfitModule({
 
   const handleProfitRangeSigTitleChange = (val: string) => {
     setProfitRangeSigTitle(val);
-    localStorage.setItem(`bklabplus_sig_profit_range_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_range_title${bizSuffix}`, val);
   };
   const handleProfitRangeSigSubChange = (val: string) => {
     setProfitRangeSigSub(val);
-    localStorage.setItem(`bklabplus_sig_profit_range_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_range_sub${bizSuffix}`, val);
   };
 
   // ข้อความใต้ลายเซ็นสำหรับผู้ตรวจสอบ / เจ้าของกิจการ (ช่องที่ 2)
@@ -178,11 +182,11 @@ export default function ProfitModule({
 
   const handleProfitOwnerSigTitleChange = (val: string) => {
     setProfitOwnerSigTitle(val);
-    localStorage.setItem(`bklabplus_sig_profit_owner_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_owner_title${bizSuffix}`, val);
   };
   const handleProfitOwnerSigSubChange = (val: string) => {
     setProfitOwnerSigSub(val);
-    localStorage.setItem(`bklabplus_sig_profit_owner_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_owner_sub${bizSuffix}`, val);
   };
 
   // ชื่อในวงเล็บและวันที่สำหรับผู้ลงนามช่องที่ 1
@@ -195,11 +199,11 @@ export default function ProfitModule({
 
   const handleProfitSig1NameChange = (val: string) => {
     setProfitSig1Name(val);
-    localStorage.setItem(`bklabplus_sig_profit_name1${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_name1${bizSuffix}`, val);
   };
   const handleProfitSig1DateChange = (val: string) => {
     setProfitSig1Date(val);
-    localStorage.setItem(`bklabplus_sig_profit_date1${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_date1${bizSuffix}`, val);
   };
 
   // ชื่อในวงเล็บและวันที่สำหรับผู้ลงนามช่องที่ 2
@@ -212,14 +216,20 @@ export default function ProfitModule({
 
   const handleProfitSig2NameChange = (val: string) => {
     setProfitSig2Name(val);
-    localStorage.setItem(`bklabplus_sig_profit_name2${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_name2${bizSuffix}`, val);
   };
   const handleProfitSig2DateChange = (val: string) => {
     setProfitSig2Date(val);
-    localStorage.setItem(`bklabplus_sig_profit_date2${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_profit_date2${bizSuffix}`, val);
   };
 
-  // ซิงค์ลายเซ็นเมื่อเปลี่ยนธุรกิจ
+  // สถานะเปิด/ปิดแสดงผลส่วนลงนามในรายงาน
+  const [showProfitSignature, setShowProfitSignature] = useState<boolean>(() => {
+    const saved = localStorage.getItem(`bklabplus_profit_show_signature${bizSuffix}`);
+    return saved !== null ? saved === 'true' : true;
+  });
+
+  // ซิงค์ลายเซ็นเมื่อเปลี่ยนธุรกิจ หรือเมื่อคลาวด์อัปเดต
   useEffect(() => {
     const sfx = activeBusinessId ? `_${activeBusinessId}` : '';
     setProfitDaySigTitle(localStorage.getItem(`bklabplus_sig_profit_day_title${sfx}`) || 'ผู้ตรวจสอบประจำวัน');
@@ -232,17 +242,13 @@ export default function ProfitModule({
     setProfitSig1Date(localStorage.getItem(`bklabplus_sig_profit_date1${sfx}`) || '');
     setProfitSig2Name(localStorage.getItem(`bklabplus_sig_profit_name2${sfx}`) || '');
     setProfitSig2Date(localStorage.getItem(`bklabplus_sig_profit_date2${sfx}`) || '');
-  }, [activeBusinessId, businessName]);
-
-  // สถานะเปิด/ปิดแสดงผลส่วนลงนามในรายงาน
-  const [showProfitSignature, setShowProfitSignature] = useState<boolean>(() => {
-    const saved = localStorage.getItem(`bklabplus_profit_show_signature${bizSuffix}`);
-    return saved !== null ? saved === 'true' : true;
-  });
+    setShowProfitSignature(localStorage.getItem(`bklabplus_profit_show_signature${sfx}`) !== 'false');
+    setShowDailyBreakdownTable(localStorage.getItem('bklabplus_profit_show_breakdown_table') !== 'false');
+  }, [activeBusinessId, businessName, reportPrefsVersion]);
 
   const handleToggleProfitSignature = (val: boolean) => {
     setShowProfitSignature(val);
-    localStorage.setItem(`bklabplus_profit_show_signature${bizSuffix}`, String(val));
+    saveReportPref(`bklabplus_profit_show_signature${bizSuffix}`, String(val));
   };
 
   // สถานะการนับเงินสด
@@ -260,6 +266,64 @@ export default function ProfitModule({
     return loadAllRecords(activeBusinessId);
   }, [allBusinessRecords, activeBusinessId]);
 
+  const THAI_MONTH_SHORT = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+  ];
+
+  const availableMonths = useMemo(() => {
+    const monthCounts: Record<string, number> = {};
+    Object.keys(records).forEach((dateStr) => {
+      const rec = records[dateStr];
+      if (!rec) return;
+      const hasData =
+        (rec.incomeItems?.length || 0) > 0 ||
+        (rec.expenseItems?.length || 0) > 0 ||
+        (rec.outLabItems?.length || 0) > 0 ||
+        Boolean(rec.cashCheck?.isSaved);
+      if (!hasData || dateStr.length < 7) return;
+      const ym = dateStr.substring(0, 7);
+      monthCounts[ym] = (monthCounts[ym] || 0) + 1;
+    });
+
+    return Object.keys(monthCounts)
+      .sort((a, b) => b.localeCompare(a))
+      .map((ym) => {
+        const [yStr, mStr] = ym.split('-');
+        const yearNum = parseInt(yStr, 10);
+        const monthIdx = parseInt(mStr, 10) - 1;
+        const beYear = yearNum + 543;
+        const lastDay = new Date(yearNum, monthIdx + 1, 0).getDate();
+        return {
+          ym,
+          label: `${THAI_MONTH_SHORT[monthIdx] || mStr} ${beYear}`,
+          start: `${ym}-01`,
+          end: `${ym}-${String(lastDay).padStart(2, '0')}`,
+          count: monthCounts[ym],
+        };
+      });
+  }, [records]);
+
+  const latestRecordedDate = useMemo(() => {
+    const dates = Object.keys(records)
+      .filter((d) => {
+        const rec = records[d];
+        return (
+          (rec?.incomeItems?.length || 0) > 0 ||
+          (rec?.expenseItems?.length || 0) > 0 ||
+          (rec?.outLabItems?.length || 0) > 0 ||
+          Boolean(rec?.cashCheck?.isSaved)
+        );
+      })
+      .sort();
+    return dates.length > 0 ? dates[dates.length - 1] : null;
+  }, [records]);
+
+  const hasManualRangeSelectionRef = useRef<boolean>(
+    Boolean(localStorage.getItem('bklabplus_profit_start_date'))
+  );
+  const didAutoSelectRangeRef = useRef<boolean>(false);
+
   // ซิงค์โหมดและวันที่ลง LocalStorage
   const handleViewModeChange = (mode: 'day' | 'range') => {
     setViewMode(mode);
@@ -267,6 +331,7 @@ export default function ProfitModule({
   };
 
   const handleStartDateChange = (val: string) => {
+    hasManualRangeSelectionRef.current = true;
     setStartDate(val);
     setRangePreset('custom');
     localStorage.setItem('bklabplus_profit_start_date', val);
@@ -274,6 +339,7 @@ export default function ProfitModule({
   };
 
   const handleEndDateChange = (val: string) => {
+    hasManualRangeSelectionRef.current = true;
     setEndDate(val);
     setRangePreset('custom');
     localStorage.setItem('bklabplus_profit_end_date', val);
@@ -282,6 +348,7 @@ export default function ProfitModule({
 
   // ทางลัดเลือกช่วงวันที่ (Quick Presets)
   const applyPreset = (preset: 'today' | 'this_month' | 'last_month' | '7days' | '30days') => {
+    hasManualRangeSelectionRef.current = true;
     setRangePreset(preset);
     localStorage.setItem('bklabplus_profit_range_preset', preset);
 
@@ -485,6 +552,23 @@ export default function ProfitModule({
     };
   }, [records, startDate, endDate]);
 
+  useEffect(() => {
+    if (viewMode !== 'range') return;
+    if (didAutoSelectRangeRef.current || hasManualRangeSelectionRef.current) return;
+    if (availableMonths.length === 0) return;
+
+    didAutoSelectRangeRef.current = true;
+    if (rangeData.daysWithRecords === 0) {
+      const latest = availableMonths[0];
+      setStartDate(latest.start);
+      setEndDate(latest.end);
+      setRangePreset('custom');
+      localStorage.setItem('bklabplus_profit_start_date', latest.start);
+      localStorage.setItem('bklabplus_profit_end_date', latest.end);
+      localStorage.setItem('bklabplus_profit_range_preset', 'custom');
+    }
+  }, [viewMode, availableMonths, rangeData.daysWithRecords]);
+
   // ตัวเลขหลักที่จะนำมาแสดงผลขึ้นกับ viewMode
   const activeFinancials = useMemo(() => {
     if (viewMode === 'day') {
@@ -571,7 +655,7 @@ export default function ProfitModule({
       }
       setValidationError(null);
     }
-  }, [viewMode, currentDate, record, rangeData.startDate, rangeData.endDate, activeBusinessId]);
+  }, [viewMode, currentDate, record, rangeData.startDate, rangeData.endDate, activeBusinessId, periodCashVersion]);
 
   // คำนวณผลต่างการตรวจนับเงินสด
   const diff = countedCash - activeFinancials.expectedCash;
@@ -746,7 +830,7 @@ export default function ProfitModule({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-gray-400 font-bold mr-1">ปุ่มด่วน:</span>
               <button
                 type="button"
@@ -769,6 +853,15 @@ export default function ProfitModule({
               >
                 เมื่อวาน
               </button>
+              {latestRecordedDate && latestRecordedDate !== currentDate && (
+                <button
+                  type="button"
+                  onClick={() => onDateChange(latestRecordedDate)}
+                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
+                >
+                  วันล่าสุดที่มีข้อมูล ({latestRecordedDate})
+                </button>
+              )}
             </div>
 
             {/* แถบเปิด/ปิดแสดงผลส่วนลงนามในรายงาน (โหมดรายวัน) */}
@@ -877,6 +970,45 @@ export default function ProfitModule({
                 </span>
               </div>
             </div>
+
+            {/* แถบเดือนที่มีข้อมูลบันทึกไว้ เพื่อให้กดดูเดือนก่อนๆ ได้ทันที */}
+            {availableMonths.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                  <Clock size={13} className="text-emerald-600" />
+                  <span>เดือนที่มีข้อมูล:</span>
+                </span>
+                {availableMonths.map((m) => {
+                  const isActiveMonth = startDate === m.start && endDate === m.end;
+                  return (
+                    <button
+                      key={m.ym}
+                      type="button"
+                      onClick={() => {
+                        setStartDate(m.start);
+                        setEndDate(m.end);
+                        setRangePreset('custom');
+                        localStorage.setItem('bklabplus_profit_start_date', m.start);
+                        localStorage.setItem('bklabplus_profit_end_date', m.end);
+                        localStorage.setItem('bklabplus_profit_range_preset', 'custom');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                        isActiveMonth
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                          : 'bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      <span>{m.label}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                        isActiveMonth ? 'bg-emerald-500 text-white' : 'bg-white text-emerald-700'
+                      }`}>
+                        {m.count} วัน
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* แถบเปิด/ปิดแสดงผลตารางและส่วนลงนามในรายงาน */}
             <div className="pt-2.5 border-t border-gray-150 flex flex-wrap items-center justify-between gap-3 text-xs">

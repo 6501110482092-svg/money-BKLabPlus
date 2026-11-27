@@ -6,6 +6,7 @@
 import React from 'react';
 import { DailyRecord } from '../types';
 import { formatNumber } from '../constants';
+import { saveReportPref } from '../utils/storage';
 import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
@@ -33,6 +34,7 @@ interface DailyReportModuleProps {
   businessName?: string;
   businessCode?: string;
   businessLogoUrl?: string;
+  reportPrefsVersion?: number;
 }
 
 function getTodayThaiFormatted(): string {
@@ -51,6 +53,7 @@ export default function DailyReportModule({
   businessName = 'คลินิกเวชกรรม / แผนกแพทย์',
   businessCode = 'CLN',
   businessLogoUrl,
+  reportPrefsVersion,
 }: DailyReportModuleProps) {
   const bizSuffix = activeBusinessId ? `_${activeBusinessId}` : '';
 
@@ -60,7 +63,7 @@ export default function DailyReportModule({
 
   const handleCustomDailyTitleChange = (val: string) => {
     setCustomDailyTitle(val);
-    localStorage.setItem(`bklabplus_daily_custom_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_daily_custom_title${bizSuffix}`, val);
   };
 
   // ข้อความใต้ลายเซ็นประจำวัน (บันทึกเป็นค่าเริ่มต้นอัตโนมัติแยกตามธุรกิจ)
@@ -77,7 +80,7 @@ export default function DailyReportModule({
     return localStorage.getItem(`bklabplus_sig_daily_date${bizSuffix}`) || '';
   });
 
-  // ซิงค์ข้อความลายเซ็นและชื่อเมื่อเปลี่ยนธุรกิจ
+  // ซิงค์ข้อความลายเซ็นและชื่อเมื่อเปลี่ยนธุรกิจ หรือเมื่อคลาวด์อัปเดต
   React.useEffect(() => {
     const sfx = activeBusinessId ? `_${activeBusinessId}` : '';
     setCustomDailyTitle(localStorage.getItem(`bklabplus_daily_custom_title${sfx}`) || '');
@@ -85,26 +88,26 @@ export default function DailyReportModule({
     setSignatureSubtitle(localStorage.getItem(`bklabplus_sig_daily_sub${sfx}`) || businessName || 'คลินิก / แล็บวิเคราะห์');
     setSignatureSignerName(localStorage.getItem(`bklabplus_sig_daily_name${sfx}`) || '');
     setSignatureDate(localStorage.getItem(`bklabplus_sig_daily_date${sfx}`) || '');
-  }, [activeBusinessId, businessName]);
+  }, [activeBusinessId, businessName, reportPrefsVersion]);
 
   const handleSignatureTitleChange = (val: string) => {
     setSignatureTitle(val);
-    localStorage.setItem(`bklabplus_sig_daily_title${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_daily_title${bizSuffix}`, val);
   };
 
   const handleSignatureSubtitleChange = (val: string) => {
     setSignatureSubtitle(val);
-    localStorage.setItem(`bklabplus_sig_daily_sub${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_daily_sub${bizSuffix}`, val);
   };
 
   const handleSignatureSignerNameChange = (val: string) => {
     setSignatureSignerName(val);
-    localStorage.setItem(`bklabplus_sig_daily_name${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_daily_name${bizSuffix}`, val);
   };
 
   const handleSignatureDateChange = (val: string) => {
     setSignatureDate(val);
-    localStorage.setItem(`bklabplus_sig_daily_date${bizSuffix}`, val);
+    saveReportPref(`bklabplus_sig_daily_date${bizSuffix}`, val);
   };
 
   // สถานะเปิด/ปิดแสดงผลแต่ละตารางในรายงาน

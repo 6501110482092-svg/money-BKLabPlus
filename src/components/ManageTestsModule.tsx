@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { LabTestTemplate, Business, FixCostItem } from '../types';
+import { LabTestTemplate, Business, FixCostItem, DailyRecord } from '../types';
 import { 
   loadLabTests, 
   saveLabTests, 
@@ -14,6 +14,7 @@ import {
   exportAllDataBackup,
   restoreDataBackup,
   loadAllRecordsByBusiness,
+  cacheRecordsByBusinessLocally,
 } from '../utils/storage';
 import { subscribeToLabTests, subscribeToBusinesses } from '../utils/firebase';
 import { getBusinessColorClasses, formatNumber, compressImageFile, getTodayDateString } from '../constants';
@@ -56,6 +57,7 @@ interface ManageTestsModuleProps {
   key?: React.Key;
   businesses?: Business[];
   activeBusinessId?: string;
+  recordsByBusiness?: Record<string, Record<string, DailyRecord>>;
   onSelectBusiness?: (id: string) => void;
   onBusinessesChange?: (businesses: Business[]) => void;
 }
@@ -63,6 +65,7 @@ interface ManageTestsModuleProps {
 export default function ManageTestsModule({
   businesses: propBusinesses,
   activeBusinessId: propActiveBusinessId,
+  recordsByBusiness: propRecordsByBusiness,
   onSelectBusiness,
   onBusinessesChange,
 }: ManageTestsModuleProps) {
@@ -133,14 +136,18 @@ export default function ManageTestsModule({
 
   const handleExportCSV = () => {
     try {
-      const allBiz = loadBusinesses();
-      const allRecordsByBiz = loadAllRecordsByBusiness();
+      const allBiz = businesses.length > 0 ? businesses : loadBusinesses();
+      const allRecordsByBiz = propRecordsByBusiness || loadAllRecordsByBusiness();
+      const bizMap = new Map<string, Business>(allBiz.map((b) => [b.id, b]));
+      const allBizIds = Array.from(new Set([...allBiz.map((b) => b.id), ...Object.keys(allRecordsByBiz)]));
       
       const rows: string[] = [];
       rows.push(['วันที่', 'รหัสธุรกิจ', 'ชื่อธุรกิจ', 'ยอดรับเงินสด', 'ยอดรับโอน', 'รายรับรวม', 'ยอดจ่ายเงินสด', 'ยอดจ่ายโอน', 'ค่าแล็บนอก', 'รายจ่ายรวม', 'กำไรสุทธิ'].join(','));
 
-      allBiz.forEach((biz) => {
-        const records = allRecordsByBiz[biz.id] || {};
+      allBizIds.forEach((bizId) => {
+        const biz = bizMap.get(bizId);
+        const bizName = biz?.name || (bizId === 'clinic-main' ? 'ข้อมูลเดิมก่อนแยกธุรกิจ' : bizId);
+        const records = allRecordsByBiz[bizId] || {};
         const dates = Object.keys(records).sort();
         dates.forEach((d) => {
           const rec = records[d];
@@ -171,8 +178,8 @@ export default function ManageTestsModule({
 
           rows.push([
             `"${d}"`,
-            `"${biz.id}"`,
-            `"${biz.name}"`,
+            `"${bizId}"`,
+            `"${bizName}"`,
             cashInc,
             transInc,
             totalInc,
@@ -204,15 +211,18 @@ export default function ManageTestsModule({
     }
   };
 
-  // คำนวณขนาดและสถิติข้อมูลปัจจุบันเมื่อเปิดหน้า
+  // คำนวณขนาดและสถิติข้อมูลปัจจุบันเมื่อเปิดหน้า และอัปเดตเมื่อข้อมูลคลาวด์ซิงค์เข้ามา
   useEffect(() => {
     try {
+      if (propRecordsByBusiness) {
+        cacheRecordsByBusinessLocally(propRecordsByBusiness);
+      }
       const { stats } = exportAllDataBackup();
       setBackupInfo(stats);
     } catch (e) {
       // ignore
     }
-  }, []);
+  }, [propRecordsByBusiness, businesses, tests]);
 
   const handleExportBackup = () => {
     try {

@@ -11,10 +11,15 @@ import {
   loadAllRecords,
   loadAllRecordsByBusiness,
   saveDailyRecord,
-  syncRecordsWithServer,
-  syncLabTestsWithServer,
   loadBusinesses,
-  saveBusinesses,
+  cacheBusinessesLocally,
+  cacheRecordsByBusinessLocally,
+  cacheLabTestsLocally,
+  cachePeriodCashChecksLocally,
+  cacheReportPrefsLocally,
+  syncUnsyncedLocalRecordsToCloud,
+  syncUnsyncedLocalPeriodCashChecksToCloud,
+  hasRecordData,
   loadActiveBusinessId,
   saveActiveBusinessId
 } from './utils/storage';
@@ -22,10 +27,11 @@ import {
   subscribeToRecords,
   subscribeToLabTests,
   subscribeToBusinesses,
+  subscribeToPeriodCashChecks,
+  subscribeToReportPrefs,
   auth,
   signInWithGoogle,
-  logoutUser,
-  saveRecordToFirebase
+  logoutUser
 } from './utils/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 
@@ -88,14 +94,34 @@ export default function App() {
   const [user, setUser] = useState<{ uid: string; name: string; email: string; photoURL: string } | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string>('');
+  const [isCloudReady, setIsCloudReady] = useState<boolean>(false);
+  const [periodCashVersion, setPeriodCashVersion] = useState<number>(0);
+  const [reportPrefsVersion, setReportPrefsVersion] = useState<number>(0);
 
   // ซิงค์สัญญาณ Bypass Auth
   const [showBypassForm, setShowBypassForm] = useState<boolean>(false);
   const [bypassEmail, setBypassEmail] = useState<string>('');
   const [bypassName, setBypassName] = useState<string>('');
 
+  const hasLegacyClinicMain =
+    !businesses.some((b) => b.id === 'clinic-main') &&
+    Object.values<DailyRecord>(recordsByBusiness['clinic-main'] || {}).some((rec) => hasRecordData(rec));
+
+  const selectableBusinesses: Business[] = hasLegacyClinicMain
+    ? [
+        ...businesses,
+        {
+          id: 'clinic-main',
+          name: 'ข้อมูลเดิมก่อนแยกธุรกิจ',
+          code: 'LEGACY',
+          color: 'amber',
+          description: 'สมุดบัญชีประวัติเดิม (ก่อนแบ่งบริษัท)',
+        },
+      ]
+    : businesses;
+
   // ข้อมูลบริษัทปัจจุบันที่กำลังทำงาน
-  const activeBusiness = businesses.find((b) => b.id === activeBusinessId) || businesses[0] || {
+  const activeBusiness = selectableBusinesses.find((b) => b.id === activeBusinessId) || selectableBusinesses[0] || {
     id: 'clinic-main',
     name: 'คลินิกเวชกรรม / แผนกแพทย์',
     code: 'CLN',
@@ -157,35 +183,99 @@ export default function App() {
     return () => unsubscribeAuth();
   }, []);
 
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+
   // ดึงข้อมูลและเชื่อมโยงเรียลไทม์ผ่าน Firebase Firestore สู่คลาวด์ 100%
   useEffect(() => {
+    let recordsSettled = false;
+    let businessesSettled = false;
+    let didBackfillRecords = false;
+    let didBackfillPeriodCash = false;
+
+    const markReadyIfDone = () => {
+      if (recordsSettled && businessesSettled) {
+        setIsCloudReady(true);
+      }
+    };
+
+    // ป้องกันกรณีออฟไลน์สมบูรณ์ไม่ให้หน้าจอรอค้างเกิน 3 วินาที
+    const fallbackTimer = setTimeout(() => {
+      setIsCloudReady(true);
+    }, 3000);
+
     // สมัครซิงค์สัญญาณสดแบบ Real-time จากทาง Firebase Firestore
     // ส่งข้อมูลแยกตามบริษัท เพื่อให้แต่ละบริษัทไม่ปนกัน
     const unsubscribeRecords = subscribeToRecords((byBiz) => {
+      setCloudSyncError(null);
+      if (!didBackfillRecords) {
+        didBackfillRecords = true;
+        syncUnsyncedLocalRecordsToCloud(byBiz);
+      }
       setRecordsByBusiness((prev) => {
         const merged: Record<string, Record<string, DailyRecord>> = { ...prev };
         Object.keys(byBiz).forEach((bId) => {
           merged[bId] = { ...(merged[bId] || {}), ...(byBiz[bId] || {}) };
         });
+        cacheRecordsByBusinessLocally(merged);
         return merged;
       });
+      recordsSettled = true;
+      markReadyIfDone();
+    }, (err) => {
+      setCloudSyncError(err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อฐานข้อมูลคลาวด์ได้ชั่วคราว');
+      recordsSettled = true;
+      markReadyIfDone();
     });
 
-    // ซิงค์รายชื่อบริษัทสดจาก Firebase Cloud
-    const unsubscribeBusinesses = subscribeToBusinesses((updatedList) => {
-      if (updatedList && updatedList.length > 0) {
-        setBusinesses(updatedList);
+    // ซิงค์รายชื่อบริษัทสดจาก Firebase Cloud และตรวจสอบให้ activeBusinessId ตรงกับบริษัทจริง
+    const unsubscribeBusinesses = subscribeToBusinesses(
+      (updatedList) => {
+        if (updatedList && updatedList.length > 0) {
+          cacheBusinessesLocally(updatedList);
+          setBusinesses(updatedList);
+          setActiveBusinessId((prevId) => {
+            if (updatedList.some((b) => b.id === prevId) || prevId === 'clinic-main') {
+              return prevId;
+            }
+            const fallbackId = updatedList[0]?.id || prevId;
+            saveActiveBusinessId(fallbackId);
+            return fallbackId;
+          });
+        }
+      },
+      undefined,
+      () => {
+        businessesSettled = true;
+        markReadyIfDone();
       }
-    });
+    );
 
     const unsubscribeLabTests = subscribeToLabTests((tests) => {
       // ซิงค์เทมเพลตแล็บแบคกราวด์อัตโนมัติเมื่อมีการเปลี่ยนแปลงบนคลาวด์
+      cacheLabTestsLocally(tests);
+    });
+
+    const unsubscribePeriodCash = subscribeToPeriodCashChecks((checks) => {
+      if (!didBackfillPeriodCash) {
+        didBackfillPeriodCash = true;
+        syncUnsyncedLocalPeriodCashChecksToCloud(checks);
+      }
+      cachePeriodCashChecksLocally(checks);
+      setPeriodCashVersion((v) => v + 1);
+    });
+
+    const unsubscribeReportPrefs = subscribeToReportPrefs((values) => {
+      cacheReportPrefsLocally(values);
+      setReportPrefsVersion((v) => v + 1);
     });
 
     return () => {
+      clearTimeout(fallbackTimer);
       unsubscribeRecords();
       unsubscribeBusinesses();
       unsubscribeLabTests();
+      unsubscribePeriodCash();
+      unsubscribeReportPrefs();
     };
   }, []);
 
@@ -193,8 +283,23 @@ export default function App() {
   const currentBizRecords = recordsByBusiness[activeBusinessId] || loadAllRecords(activeBusinessId);
   const currentRecord: DailyRecord = currentBizRecords[currentDate] || loadDailyRecord(currentDate, activeBusinessId);
 
+  const savedDatesForActiveBiz = Object.keys(currentBizRecords)
+    .filter((d) => hasRecordData(currentBizRecords[d]))
+    .sort();
+  const latestSavedDate = savedDatesForActiveBiz.length > 0
+    ? savedDatesForActiveBiz[savedDatesForActiveBiz.length - 1]
+    : null;
+  const currentRecordHasData = hasRecordData(currentRecord);
+
+  const formatThaiShortDate = (dateStr: string) => {
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    return `${parts[2]}/${parts[1]}/${parseInt(parts[0], 10) + 543}`;
+  };
+
   // ฟังก์ชันบันทึกข้อมูลประจำวันลง LocalStorage + Firebase Firestore โดยระบุ businessId ชัดเจน
   const handleSaveRecord = (updatedRecord: DailyRecord) => {
+    if (!isCloudReady) return;
     if (currentDate) {
       const recordWithMeta: DailyRecord = {
         ...updatedRecord,
@@ -402,12 +507,13 @@ export default function App() {
     );
   }
 
-  if (!currentRecord) {
+  if (!isCloudReady || !currentRecord) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-slate-50">
         <div className="text-center space-y-3">
           <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-          <p className="text-sm font-semibold text-gray-500">กำลังเตรียมระบบบัญชีแล็บ...</p>
+          <p className="text-sm font-bold text-slate-700">กำลังดึงข้อมูลล่าสุดจาก Cloud Firebase...</p>
+          <p className="text-xs text-slate-400">โปรดรอสักครู่ เพื่อให้ข้อมูลทุกเครื่องตรงกัน 100%</p>
         </div>
       </div>
     );
@@ -489,7 +595,7 @@ export default function App() {
                           <span>เลือกสมุดบัญชีธุรกิจ</span>
                         </span>
                         <span className="text-[9px] font-bold text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded">
-                          {businesses.length} บริษัท
+                          {selectableBusinesses.length} บริษัท
                         </span>
                       </div>
                       <p className="text-[10px] text-slate-400 mt-0.5">
@@ -498,7 +604,7 @@ export default function App() {
                     </div>
 
                     <div className="max-h-60 overflow-y-auto space-y-1 py-1">
-                      {businesses.map((biz) => {
+                      {selectableBusinesses.map((biz) => {
                         const isSelected = biz.id === activeBusinessId;
                         const colorCls = getBusinessColorClasses(biz.color);
                         return (
@@ -644,7 +750,19 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
+            {latestSavedDate && !currentRecordHasData && activeTab !== 'summary' && activeTab !== 'settings' && (
+              <button
+                type="button"
+                id="btn-jump-latest-record"
+                onClick={() => handleDateChange(latestSavedDate)}
+                className="text-xs font-bold text-amber-800 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                title={`คลิกเพื่อเปิดดูวันล่าสุดที่มีข้อมูลบันทึกไว้ (${savedDatesForActiveBiz.length} วันในสมุดนี้)`}
+              >
+                <CalendarDays size={13} />
+                <span>เปิดข้อมูลล่าสุด ({formatThaiShortDate(latestSavedDate)})</span>
+              </button>
+            )}
             <button
               type="button"
               id="btn-quick-switch-biz"
@@ -665,6 +783,13 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {cloudSyncError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 print:hidden">
+            <span>ไม่สามารถซิงค์ข้อมูลคลาวด์ได้ชั่วคราว (กำลังแสดงข้อมูลในเครื่อง): {cloudSyncError}</span>
+            <button type="button" onClick={() => setCloudSyncError(null)} className="text-rose-500 hover:text-rose-700 font-bold cursor-pointer">✕</button>
+          </div>
+        )}
 
         {/* แนะนำประโยชน์ด้านล่าง แยกลำดับ Tab ด้วยการออกแบบเปี่ยมเสน่ห์ */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 print:hidden" id="navigation-tabs-container">
@@ -728,6 +853,8 @@ export default function App() {
               businessCode={activeBusiness.code}
               businessLogoUrl={activeBusiness.logoUrl}
               allBusinessRecords={currentBizRecords}
+              periodCashVersion={periodCashVersion}
+              reportPrefsVersion={reportPrefsVersion}
             />
           )}
 
@@ -741,6 +868,7 @@ export default function App() {
               businessName={activeBusiness.name}
               businessCode={activeBusiness.code}
               businessLogoUrl={activeBusiness.logoUrl}
+              reportPrefsVersion={reportPrefsVersion}
             />
           )}
 
@@ -750,6 +878,7 @@ export default function App() {
               currentDate={currentDate}
               activeBusinessId={activeBusinessId}
               businesses={businesses}
+              reportPrefsVersion={reportPrefsVersion}
             />
           )}
 
@@ -758,6 +887,7 @@ export default function App() {
               key={activeBusinessId}
               businesses={businesses}
               activeBusinessId={activeBusinessId}
+              recordsByBusiness={recordsByBusiness}
               onSelectBusiness={handleSelectBusiness}
               onBusinessesChange={(newList) => setBusinesses(newList)}
             />
